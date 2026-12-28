@@ -395,17 +395,20 @@ impl App {
         self.search_ex(false);
     }
 
-    /// The "show hidden" switch changed: drop the query cache and search again
-    /// so hidden tracks can appear (multi-source search keeps ascending seq).
+    /// The "show hidden" switch only changes what is displayed: results are kept
+    /// with their flags, so toggling never hits the network again.
     pub fn research_with_hidden(&mut self) {
-        self.search_cache.clear();
-        self.search_statuses.clear();
-        self.results.clear();
-        if self.query.trim().is_empty() {
+        if self.search_cache.is_empty() {
             return;
         }
-        self.search_seq += 1;
-        self.search_ex(false);
+        if let Some((_, tracks, statuses)) = self
+            .search_cache
+            .iter()
+            .find(|(k, _, _)| k == &self.searched_query.to_lowercase())
+        {
+            self.results = tracks.clone();
+            self.search_statuses = statuses.clone();
+        }
     }
 
     pub fn search_tab_switch(&mut self) {

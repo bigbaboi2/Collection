@@ -1028,30 +1028,47 @@ pub fn track_row(
         Pos2::new(text_x, rect.top() + 31.0),
         egui::vec2(text_w, 18.0),
     );
+    // The badge sits inline after the artist so it never covers the name.
+    let warn = if t.drm_restricted {
+        Some(match t.source {
+            Source::Archive => "Archive không cho phép phát",
+            _ => "Bị khóa DRM",
+        })
+    } else {
+        None
+    };
+    let artist_w = match warn {
+        Some(text) => {
+            let pad = 10.0;
+            let badge_w = text.len() as f32 * 5.6 + pad;
+            (text_w - badge_w - 6.0).max(0.0)
+        }
+        None => text_w,
+    };
     clipped_label(
         ui,
-        sub_rect,
+        Rect::from_min_size(sub_rect.min, egui::vec2(artist_w, sub_rect.height())),
         &t.artist,
         theme::font(12.0),
         theme::TEXT_DIM,
         true,
     );
-    if t.drm_restricted {
-        let warn = match t.source {
-            Source::Archive => "Archive không cho phép phát",
-            _ => "Bị khóa DRM",
-        };
-        let warn_rect = Rect::from_min_size(
-            Pos2::new(text_x, rect.top() + 35.0),
-            egui::vec2(150.0, 14.0),
+    if let Some(text) = warn {
+        let badge_w = text.len() as f32 * 5.6 + 10.0;
+        let badge = Rect::from_min_size(
+            Pos2::new(sub_rect.left() + artist_w + 6.0, sub_rect.center().y - 6.5),
+            egui::vec2(badge_w.min(text_w), 13.0),
         );
-        ui.painter()
-            .rect_filled(warn_rect, CornerRadius::same(4), theme::alpha(theme::DANGER, 28));
+        ui.painter().rect_filled(
+            badge,
+            CornerRadius::same(4),
+            theme::alpha(theme::DANGER, 28),
+        );
         clipped_label(
             ui,
-            warn_rect.shrink2(egui::vec2(5.0, 0.0)),
-            warn,
-            theme::font(10.5),
+            badge.shrink2(egui::vec2(4.0, 0.0)),
+            text,
+            theme::font(10.0),
             theme::DANGER,
             false,
         );

@@ -9,6 +9,16 @@ fn enc(v: &str) -> String {
     url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
 }
 
+/// Archive reports a file as `private` with `true` or the string "true";
+/// an empty or missing flag means the file is served publicly.
+fn is_private(f: &Value) -> bool {
+    match &f["private"] {
+        Value::Bool(b) => *b,
+        Value::String(s) => s.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
 /// An item counts as restricted when Archive itself reports it as dark
 /// (`download` refused) or all of its files are flagged private. Archive then
 /// answers 401/403 instead of audio, so the track is hidden by default.
@@ -32,7 +42,7 @@ fn is_restricted(doc: &Value) -> bool {
             continue;
         }
         any_audio = true;
-        if f["private"].as_bool() != Some(true) {
+        if !is_private(f) {
             return false;
         }
     }
@@ -101,6 +111,9 @@ pub fn parse_search(v: &Value) -> Vec<Track> {
 }
 
 /// Select the best direct audio file from an Archive `/metadata/{id}` payload.
+/// Files Archive marks `private` are never served, so they are skipped here;
+/// a `private` flag reading as an empty string (common in the JSON API) still
+/// counts as not private.
 pub fn pick_audio_file(v: &Value, identifier: &str) -> Option<(String, u64)> {
     let files = v["files"].as_array()?;
     let priority = |fmt: &str, name: &str| -> Option<u8> {
@@ -129,6 +142,9 @@ pub fn pick_audio_file(v: &Value, identifier: &str) -> Option<(String, u64)> {
             Some(n) if !n.is_empty() => n,
             _ => continue,
         };
+        if is_private(f) {
+            continue;
+        }
         let fmt = f["format"].as_str().unwrap_or("");
         let Some(prio) = priority(fmt, name) else {
             continue;
@@ -164,8 +180,7 @@ pub fn search(q: &str, limit: usize) -> Result<Vec<Track>> {
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    // Keep to public collections: dark / lendable items answer 401/403.
-    let query = format!("mediatype:(audio) AND NOT access-restricted-item:true AND ({q})");
+    let query = format!("mediatype:(audio) AND ({q})");
     let url = format!(
         "https://archive.org/advancedsearch.php?q={}&fl[]=identifier,title,creator,licenseurl,rights,subject,access-restricted-item&rows={}&page=1&output=json",
         enc(&query),
@@ -176,11 +191,61 @@ pub fn search(q: &str, limit: usize) -> Result<Vec<Track>> {
         bail!("Internet Archive HTTP {}", r.status());
     }
     let v: Value = r.body_mut().read_json()?;
-    let tracks = parse_search(&v);
+    let mut tracks = parse_search(&v);
     if tracks.is_empty() {
         bail!("Internet Archive không trả kết quả");
     }
+    // The search index never carries per-file flags, so confirm each hit really
+    // has a playable file before it reaches the list. Unplayable items are kept
+    // but flagged, so the "show hidden" switch can reveal them.
+    flag_unplayable(&mut tracks);
     Ok(tracks)
+}
+
+/// Mark tracks whose Archive metadata has no servable audio file.
+fn flag_unplayable(tracks: &mut [Track]) {
+    let jobs: Vec<String> = tracks
+        .iter()
+        .filter(|t| !t.drm_restricted)
+        .map(|t| t.id.clone())
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    let fns: Vec<Box<dyn FnOnce(&std::sync::atomic::AtomicBool) -> bool + Send>> = jobs
+        .into_iter()
+        .map(|id| {
+            Box::new(move |_: &std::sync::atomic::AtomicBool| {
+                item_has_playable_audio(&id).unwrap_or(true)
+            }) as Box<dyn FnOnce(&std::sync::atomic::AtomicBool) -> bool + Send>
+        })
+        .collect();
+    let results = crate::recommend::run_parallel(fns, 6, std::time::Duration::from_secs(6));
+    let mut results = results.into_iter();
+    for t in tracks.iter_mut() {
+        if t.drm_restricted {
+            continue;
+        }
+        match results.next() {
+            Some(false) => t.drm_restricted = true,
+            // A timed-out or failed probe keeps the track visible.
+            _ => {}
+        }
+    }
+}
+
+/// Whether the item's metadata lists at least one public audio file.
+pub fn item_has_playable_audio(identifier: &str) -> Result<bool> {
+    let url = format!("https://archive.org/metadata/{}", enc(identifier));
+    let mut r = net::agent().get(&url).call()?;
+    if !r.status().is_success() {
+        return Ok(false);
+    }
+    let v: Value = r.body_mut().read_json()?;
+    if v["is_dark"].as_bool() == Some(true) {
+        return Ok(false);
+    }
+    Ok(pick_audio_file(&v, identifier).is_some())
 }
 
 pub fn resolve_stream(identifier: &str) -> Result<(String, u64)> {

@@ -358,7 +358,7 @@ fn dedup_candidates(candidates: Vec<(f32, Track)>, target: &(Source, String)) ->
 /// Run jobs in parallel with a concurrency limit and a real timeout.
 /// When the deadline passes, `cancel` is set so workers that check it stop,
 /// and workers waiting for a slot exit without running at all.
-fn run_parallel<T, F>(jobs: Vec<F>, limit: usize, timeout: Duration) -> Vec<T>
+pub(crate) fn run_parallel<T, F>(jobs: Vec<F>, limit: usize, timeout: Duration) -> Vec<T>
 where
     T: Send + 'static,
     F: FnOnce(&AtomicBool) -> T + Send + 'static,
