@@ -9,6 +9,36 @@ fn enc(v: &str) -> String {
     url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
 }
 
+/// An item counts as restricted when Archive itself reports it as dark
+/// (`download` refused) or all of its files are flagged private. Archive then
+/// answers 401/403 instead of audio, so the track is hidden by default.
+fn is_restricted(doc: &Value) -> bool {
+    if doc["access-restricted-item"].as_bool() == Some(true) {
+        return true;
+    }
+    let Some(files) = doc["files"].as_array() else {
+        return false;
+    };
+    let mut any_audio = false;
+    for f in files {
+        let name = f["name"].as_str().unwrap_or("");
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".mp3")
+            || lower.ends_with(".m4a")
+            || lower.ends_with(".ogg")
+            || lower.ends_with(".flac")
+            || lower.ends_with(".wav"))
+        {
+            continue;
+        }
+        any_audio = true;
+        if f["private"].as_bool() != Some(true) {
+            return false;
+        }
+    }
+    any_audio
+}
+
 pub fn parse_search(v: &Value) -> Vec<Track> {
     v["response"]["docs"]
         .as_array()
@@ -64,7 +94,7 @@ pub fn parse_search(v: &Value) -> Vec<Track> {
                 license,
                 attribution: Some(format!("Internet Archive · {artist}")),
                 genres,
-                drm_restricted: false,
+                drm_restricted: is_restricted(doc),
             })
         })
         .collect()
@@ -134,9 +164,10 @@ pub fn search(q: &str, limit: usize) -> Result<Vec<Track>> {
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let query = format!("mediatype:(audio) AND ({q})");
+    // Keep to public collections: dark / lendable items answer 401/403.
+    let query = format!("mediatype:(audio) AND NOT access-restricted-item:true AND ({q})");
     let url = format!(
-        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier,title,creator,licenseurl,rights,subject&rows={}&page=1&output=json",
+        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier,title,creator,licenseurl,rights,subject,access-restricted-item&rows={}&page=1&output=json",
         enc(&query),
         limit.clamp(1, 30)
     );
@@ -159,14 +190,84 @@ pub fn resolve_stream(identifier: &str) -> Result<(String, u64)> {
         bail!("Internet Archive metadata HTTP {}", r.status());
     }
     let v: Value = r.body_mut().read_json()?;
-    pick_audio_file(&v, identifier)
-        .ok_or_else(|| anyhow!("Không tìm thấy file audio phát được trong item {identifier}"))
+    if v["is_dark"].as_bool() == Some(true) {
+        bail!("Archive không cho phép phát âm thanh này (item đang bị khóa)");
+    }
+    let pick = pick_audio_file(&v, identifier);
+    match pick {
+        Some(p) => Ok(p),
+        None => {
+            let all_private = v["files"]
+                .as_array()
+                .map(|files| {
+                    files.iter().any(|f| {
+                        f["private"].as_bool() == Some(true)
+                            && f["name"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .ends_with(".mp3")
+                    })
+                })
+                .unwrap_or(false);
+            if all_private {
+                bail!("Archive không cho phép phát âm thanh này (file bị đặt riêng tư)");
+            }
+            bail!("Không tìm thấy file audio phát được trong item {identifier}")
+        }
+    }
+}
+
+/// Pull the HTTP status out of a stream error message (`HTTP 401` / `HTTP 403 ở byte N`).
+pub fn stream_status(err: &anyhow::Error) -> Option<u16> {
+    let text = format!("{err:#}");
+    let pos = text.find("HTTP ")?;
+    let rest = &text[pos + 5..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// Turn a transport-level status from Archive into a message that says why.
+pub fn explain_stream_error(status: u16) -> &'static str {
+    match status {
+        401 => "Archive không cho phép phát âm thanh này (cần đăng nhập hoặc file riêng tư)",
+        403 => "Archive không cho phép phát âm thanh này (item đã bị gỡ hoặc hạn chế)",
+        404 => "Archive không tìm thấy file âm thanh của item này",
+        429 => "Archive đang giới hạn tần suất, thử lại sau ít phút",
+        _ => "Archive không cho phép phát âm thanh này",
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn flags_restricted_items_and_keeps_public_ones() {
+        let v = json!({
+            "response": { "docs": [
+                { "identifier": "dark", "title": "Locked", "access-restricted-item": true },
+                { "identifier": "private-mp3", "title": "Private", "files": [
+                    { "name": "a.mp3", "private": true }
+                ]},
+                { "identifier": "public", "title": "Open", "files": [
+                    { "name": "a.mp3", "private": false }
+                ]}
+            ]}
+        });
+        let t = parse_search(&v);
+        assert_eq!(t.len(), 3);
+        assert!(t[0].drm_restricted);
+        assert!(t[1].drm_restricted);
+        assert!(!t[2].drm_restricted);
+    }
+
+    #[test]
+    fn restricted_errors_name_the_reason() {
+        assert!(explain_stream_error(401).contains("không cho phép"));
+        assert!(explain_stream_error(403).contains("không cho phép"));
+    }
 
     #[test]
     fn parses_archive_search_and_license() {

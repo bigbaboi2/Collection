@@ -667,13 +667,30 @@ impl App {
                 }
                 ui.separator();
                 let drm_count = self.results.iter().filter(|t| t.drm_restricted).count();
+                let arch_restricted = self
+                    .results
+                    .iter()
+                    .filter(|t| t.source == Source::Archive && t.drm_restricted)
+                    .count();
                 let drm_lbl = if drm_count > 0 && !self.show_drm_tracks {
-                    format!("Hiện bài khóa DRM ({drm_count} ẩn)")
+                    format!("Hiện bài bị khóa ({drm_count} ẩn)")
                 } else {
-                    "Hiện bài khóa DRM".to_string()
+                    "Hiện bài bị khóa".to_string()
                 };
                 if ui.checkbox(&mut self.show_drm_tracks, drm_lbl).changed() {
                     ui.close();
+                }
+                if arch_restricted > 0 {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{arch_restricted} item Archive không cho phép phát âm thanh (401/403)"
+                            ))
+                            .font(theme::font(11.0))
+                            .color(theme::TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
                 }
             });
         });
