@@ -3,7 +3,6 @@
 //! Centralizes what each `Source` supports (search, related, direct stream,
 //! playlists, auth, optional/license requirements) so `engine.rs`, `recommend.rs`,
 //! and UI filters don't scatter ad-hoc capability checks.
-use crate::jamendo;
 use crate::model::{Source, Track};
 use crate::store::Settings;
 
@@ -81,18 +80,16 @@ pub fn capabilities(source: Source) -> ProviderCapabilities {
 pub fn is_active_for_search(source: Source, st: &Settings) -> bool {
     match source {
         Source::Audius | Source::SoundCloud | Source::YouTube => true,
-        Source::Jamendo => jamendo::client_id(st).is_some(),
+        // Temporarily disabled pending Jamendo app access verification.
+        Source::Jamendo => false,
         Source::Archive => st.enable_archive,
         Source::Spotify => false,
     }
 }
 
-/// Ordered list of active sources for "Tất cả" search.
+/// Ordered list of active sources for "Tất cả" search. Jamendo stays disabled until its API access is verified.
 pub fn search_sources(st: &Settings) -> Vec<Source> {
     let mut out = vec![Source::Audius, Source::YouTube, Source::SoundCloud];
-    if is_active_for_search(Source::Jamendo, st) {
-        out.push(Source::Jamendo);
-    }
     if is_active_for_search(Source::Archive, st) {
         out.push(Source::Archive);
     }
@@ -122,6 +119,14 @@ mod tests {
     }
 
     #[test]
+    fn jamendo_is_temporarily_disabled_even_if_client_id_exists() {
+        let mut st = Settings::default();
+        st.jamendo_client_id = "configured-id".into();
+        assert!(!is_active_for_search(Source::Jamendo, &st));
+        assert!(!search_sources(&st).contains(&Source::Jamendo));
+    }
+
+    #[test]
     fn search_sources_respects_config() {
         let mut st = Settings::default();
         st.jamendo_client_id.clear();
@@ -132,7 +137,7 @@ mod tests {
         st.jamendo_client_id = "test_client_id".into();
         st.enable_archive = true;
         let all = search_sources(&st);
-        assert!(all.contains(&Source::Jamendo));
+        assert!(!all.contains(&Source::Jamendo));
         assert!(all.contains(&Source::Archive));
     }
 }

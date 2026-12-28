@@ -287,7 +287,6 @@ impl App {
             }
             let mut list: Vec<Source> = Source::ALL.to_vec();
             if with_all {
-                list.push(Source::Jamendo);
                 if self.settings.enable_archive || self.source == Source::Archive {
                     list.push(Source::Archive);
                 }
@@ -2385,41 +2384,9 @@ impl App {
                 });
                 ui.add_space(14.0);
 
-                // ----- Jamendo & Internet Archive -----
+                // ----- Internet Archive -----
                 widgets::panel_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let jam_ok = crate::jamendo::client_id(&self.settings).is_some();
-                    Self::card_head(
-                        ui,
-                        theme::source_color(Source::Jamendo),
-                        "Jamendo (Creative Commons)",
-                        Some((
-                            if jam_ok { "Đã cấu hình" } else { "Chưa có Client ID" },
-                            jam_ok,
-                        )),
-                    );
-                    ui.add_space(6.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Nhạc độc lập miễn phí có giấy phép Creative Commons. Đăng ký ứng dụng để lấy Client ID.")
-                                .font(theme::font(12.0))
-                                .color(theme::TEXT_FAINT),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(4.0);
-                    ui.hyperlink_to(
-                        "devportal.jamendo.com",
-                        "https://devportal.jamendo.com/",
-                    );
-                    changed |= Self::field(
-                        ui,
-                        "Client ID",
-                        &mut self.settings.jamendo_client_id,
-                        false,
-                        "Nhập Jamendo Client ID…",
-                    );
-                    ui.add_space(10.0);
                     Self::card_head(
                         ui,
                         theme::source_color(Source::Archive),

@@ -16,7 +16,7 @@ Người dùng / phím media / system tray
           │                        │
           │                        ├── Queue / trạng thái / lịch sử
           │                        ├── Provider: Audius, SoundCloud,
-          │                        │   YouTube/YT Music, Jamendo, Archive
+          │                        │   YouTube/YT Music, Archive (Jamendo hidden)
           │                        ├── Resolve URL / yt-dlp khi cần
           │                        ├── HTTP stream theo luồng, có hủy
           │                        └── Decoder + thiết bị âm thanh
@@ -39,7 +39,7 @@ Người dùng / phím media / system tray
 - Cài đặt, thư viện, lịch sử và cache được lưu cục bộ trong `%APPDATA%\\DuckTune`.
 - Tìm kiếm nhạc và stream vẫn cần Internet; local-first không có nghĩa là nghe offline hoàn toàn.
 - `yt-dlp` và `Deno` được cài/cập nhật trong thư mục dữ liệu ứng dụng khi cần.
-- Spotify là phần legacy trong mã nguồn, không được mô tả ở đây như một nguồn chính thức hiện hành.
+- Spotify là phần legacy trong mã nguồn, không được mô tả ở đây như một nguồn chính thức hiện hành. Jamendo hiện được giữ trong code để tương thích với bài cũ đã lưu, nhưng đang tạm ẩn khỏi tìm kiếm và giao diện cấu hình.
 - Xem [`src/main.rs`](src/main.rs) để biết khởi tạo ứng dụng; [`src/ui/mod.rs`](src/ui/mod.rs) cho UI/tray; [`src/engine.rs`](src/engine.rs) cho playback; [`src/stream.rs`](src/stream.rs) cho HTTP streaming; [`src/provider.rs`](src/provider.rs) và các adapter nguồn như [`src/audius.rs`](src/audius.rs), [`src/websearch.rs`](src/websearch.rs), [`src/jamendo.rs`](src/jamendo.rs), [`src/archive.rs`](src/archive.rs); [`src/store.rs`](src/store.rs) cho dữ liệu cục bộ.
 
 ## Các trạng thái cửa sổ

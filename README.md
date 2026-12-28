@@ -5,6 +5,7 @@ DuckTune là ứng dụng nghe nhạc native cho Windows 10/11, viết bằng Ru
 ## Tính năng chính
 
 - Tìm và phát nhạc từ YouTube, SoundCloud và Audius.
+- Có thể bật Internet Archive để tìm thêm audio công khai; kho này có cả nhạc, podcast và các bản ghi âm.
 - Lưu bài yêu thích, lịch sử nghe và playlist trên máy.
 - Hàng đợi phát, đề xuất bài liên quan và phím tắt media.
 - Không dùng Electron hay Chromium.
@@ -17,7 +18,7 @@ Có thể tìm bằng tên bài hát hoặc dán liên kết YouTube/SoundCloud.
 
 ## Nguồn nhạc
 
-Audius có thể dùng mà không cần đăng nhập. Tìm kiếm và phát cơ bản trên YouTube/SoundCloud cũng không cần đăng nhập; muốn xem thư viện cá nhân thì cần cấu hình thông tin ứng dụng tương ứng trong **Cài đặt**.
+Audius có thể dùng mà không cần đăng nhập. Tìm kiếm và phát cơ bản trên YouTube/SoundCloud cũng không cần đăng nhập; muốn xem thư viện cá nhân thì cần cấu hình thông tin ứng dụng tương ứng trong **Cài đặt**. Internet Archive là nguồn tùy chọn trong **Cài đặt**. Jamendo đang tạm ẩn trong khi kiểm tra quyền truy cập API.
 
 ## Cấu trúc và nguyên lý hoạt động
 
@@ -26,6 +27,7 @@ Tìm nhạc ──► Chọn bài ──► Nguồn nhạc ──► Stream ─�
     │                         │             │           ▲
     └── YouTube · SoundCloud · Audius       └─ Decoder ──┘
                               │
+                  Internet Archive (tùy chọn)
                        yt-dlp khi cần
 
        UI  ◄──── điều khiển / trạng thái ────► Engine
@@ -40,7 +42,7 @@ Các file chính:
 - [`src/ui/mod.rs`](src/ui/mod.rs) và [`src/ui/pages.rs`](src/ui/pages.rs) — giao diện và các trang.
 - [`src/engine.rs`](src/engine.rs), [`src/queue.rs`](src/queue.rs) — playback engine và hàng đợi.
 - [`src/stream.rs`](src/stream.rs), [`src/audio.rs`](src/audio.rs) — streaming và thiết bị audio.
-- [`src/provider.rs`](src/provider.rs), [`src/audius.rs`](src/audius.rs), [`src/websearch.rs`](src/websearch.rs), [`src/jamendo.rs`](src/jamendo.rs), [`src/archive.rs`](src/archive.rs) — định nghĩa provider và tích hợp nguồn.
+- [`src/provider.rs`](src/provider.rs), [`src/audius.rs`](src/audius.rs), [`src/websearch.rs`](src/websearch.rs), [`src/archive.rs`](src/archive.rs) — định nghĩa provider và tích hợp nguồn. Jamendo đang tạm ẩn; mã tương thích cũ còn ở [`src/jamendo.rs`](src/jamendo.rs).
 - [`src/store.rs`](src/store.rs) — cài đặt, thư viện và dữ liệu lưu cục bộ.
 - [`src/recommend.rs`](src/recommend.rs), [`src/lyrics.rs`](src/lyrics.rs) — đề xuất và lời bài hát.
 
