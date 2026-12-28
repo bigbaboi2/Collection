@@ -1,0 +1,206 @@
+//! Internet Archive optional discovery provider: public-domain & Creative
+//! Commons audio items via Advanced Search + Metadata API.
+use crate::model::{Source, Track};
+use crate::net;
+use anyhow::{Result, anyhow, bail};
+use serde_json::Value;
+
+fn enc(v: &str) -> String {
+    url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
+}
+
+pub fn parse_search(v: &Value) -> Vec<Track> {
+    v["response"]["docs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|doc| {
+            let id = doc["identifier"].as_str()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let title = doc["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            let artist = doc["creator"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    doc["creator"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|x| x.as_str())
+                        .map(str::trim)
+                })
+                .unwrap_or("Internet Archive");
+            let license = doc["licenseurl"]
+                .as_str()
+                .or_else(|| doc["rights"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let mut subj: Vec<&str> = Vec::new();
+            if let Some(s) = doc["subject"].as_str() {
+                subj.push(s);
+            } else if let Some(arr) = doc["subject"].as_array() {
+                for x in arr {
+                    if let Some(s) = x.as_str() {
+                        subj.push(s);
+                    }
+                }
+            }
+            let genres = crate::model::collect_genres(&subj, 6);
+            Some(Track {
+                source: Source::Archive,
+                id: id.to_string(),
+                title: title.to_string(),
+                artist: artist.to_string(),
+                duration_ms: 0,
+                art_url: Some(format!("https://archive.org/services/img/{id}")),
+                url: format!("https://archive.org/details/{id}"),
+                license,
+                attribution: Some(format!("Internet Archive · {artist}")),
+                genres,
+                drm_restricted: false,
+            })
+        })
+        .collect()
+}
+
+/// Select the best direct audio file from an Archive `/metadata/{id}` payload.
+pub fn pick_audio_file(v: &Value, identifier: &str) -> Option<(String, u64)> {
+    let files = v["files"].as_array()?;
+    let priority = |fmt: &str, name: &str| -> Option<u8> {
+        let f = fmt.to_ascii_lowercase();
+        let n = name.to_ascii_lowercase();
+        if f.contains("vbr mp3") || (f == "mp3" && n.ends_with(".mp3")) {
+            Some(0)
+        } else if n.ends_with(".mp3") {
+            Some(1)
+        } else if n.ends_with(".m4a") || n.ends_with(".aac") {
+            Some(2)
+        } else if n.ends_with(".ogg") || f.contains("ogg") {
+            Some(3)
+        } else if n.ends_with(".flac") {
+            Some(4)
+        } else if n.ends_with(".wav") {
+            Some(5)
+        } else {
+            None
+        }
+    };
+
+    let mut best: Option<(u8, String, u64)> = None;
+    for f in files {
+        let name = match f["name"].as_str() {
+            Some(n) if !n.is_empty() => n,
+            _ => continue,
+        };
+        let fmt = f["format"].as_str().unwrap_or("");
+        let Some(prio) = priority(fmt, name) else {
+            continue;
+        };
+        let dur_ms = f["length"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| f["length"].as_f64())
+            .map(|s| (s * 1000.0) as u64)
+            .unwrap_or(0);
+        let replace = match &best {
+            None => true,
+            Some((bp, _, _)) => prio < *bp,
+        };
+        if replace {
+            let encoded_name: String = name
+                .split('/')
+                .map(enc)
+                .collect::<Vec<_>>()
+                .join("/");
+            best = Some((
+                prio,
+                format!("https://archive.org/download/{}/{}", enc(identifier), encoded_name),
+                dur_ms,
+            ));
+        }
+    }
+    best.map(|(_, url, dur)| (url, dur))
+}
+
+pub fn search(q: &str, limit: usize) -> Result<Vec<Track>> {
+    let q = q.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = format!("mediatype:(audio) AND ({q})");
+    let url = format!(
+        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier,title,creator,licenseurl,rights,subject&rows={}&page=1&output=json",
+        enc(&query),
+        limit.clamp(1, 30)
+    );
+    let mut r = net::agent().get(&url).call()?;
+    if !r.status().is_success() {
+        bail!("Internet Archive HTTP {}", r.status());
+    }
+    let v: Value = r.body_mut().read_json()?;
+    let tracks = parse_search(&v);
+    if tracks.is_empty() {
+        bail!("Internet Archive không trả kết quả");
+    }
+    Ok(tracks)
+}
+
+pub fn resolve_stream(identifier: &str) -> Result<(String, u64)> {
+    let url = format!("https://archive.org/metadata/{}", enc(identifier));
+    let mut r = net::agent().get(&url).call()?;
+    if !r.status().is_success() {
+        bail!("Internet Archive metadata HTTP {}", r.status());
+    }
+    let v: Value = r.body_mut().read_json()?;
+    pick_audio_file(&v, identifier)
+        .ok_or_else(|| anyhow!("Không tìm thấy file audio phát được trong item {identifier}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_archive_search_and_license() {
+        let v = json!({
+            "response": {
+                "docs": [{
+                    "identifier": "test-live-1999",
+                    "title": "Live Session",
+                    "creator": ["Band X"],
+                    "licenseurl": "https://creativecommons.org/licenses/by/4.0/"
+                }]
+            }
+        });
+        let tracks = parse_search(&v);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].source, Source::Archive);
+        assert_eq!(tracks[0].artist, "Band X");
+        assert_eq!(
+            tracks[0].license.as_deref(),
+            Some("https://creativecommons.org/licenses/by/4.0/")
+        );
+    }
+
+    #[test]
+    fn picks_mp3_over_flac_and_skips_non_audio() {
+        let v = json!({
+            "files": [
+                {"name": "cover.jpg", "format": "JPEG"},
+                {"name": "01.flac", "format": "Flac", "length": "210.5"},
+                {"name": "01.mp3", "format": "VBR MP3", "length": "210.5"}
+            ]
+        });
+        let (url, dur) = pick_audio_file(&v, "item1").unwrap();
+        assert_eq!(url, "https://archive.org/download/item1/01.mp3");
+        assert_eq!(dur, 210_500);
+    }
+}
