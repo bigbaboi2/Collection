@@ -1,7 +1,7 @@
 //! Custom-painted widgets that give DuckTune its own, consistent look:
 //! buttons, chips, switches, cards, list rows, sliders, skeletons, toasts.
 use crate::art::Art;
-use crate::model::{Track, fmt_time};
+use crate::model::{Source, Track, fmt_time};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use eframe::egui::{
@@ -1036,6 +1036,26 @@ pub fn track_row(
         theme::TEXT_DIM,
         true,
     );
+    if t.drm_restricted {
+        let warn = match t.source {
+            Source::Archive => "Archive không cho phép phát",
+            _ => "Bị khóa DRM",
+        };
+        let warn_rect = Rect::from_min_size(
+            Pos2::new(text_x, rect.top() + 35.0),
+            egui::vec2(150.0, 14.0),
+        );
+        ui.painter()
+            .rect_filled(warn_rect, CornerRadius::same(4), theme::alpha(theme::DANGER, 28));
+        clipped_label(
+            ui,
+            warn_rect.shrink2(egui::vec2(5.0, 0.0)),
+            warn,
+            theme::font(10.5),
+            theme::DANGER,
+            false,
+        );
+    }
 
     // right cluster built as a child UI: [more][heart][duration][source]
     let right = Rect::from_min_max(

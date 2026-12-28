@@ -639,14 +639,15 @@ impl App {
                 "Nhập tên bài hát, nghệ sĩ hoặc dán link YouTube / SoundCloud…",
             );
             enter = e;
-            let label = match self.search_match {
-                SearchMatch::Keyword => "Lọc: Từ khóa",
-                SearchMatch::Partial => "Lọc: Một phần",
-                SearchMatch::Full => "Lọc: Toàn bộ",
+            let locked = self.results.iter().filter(|t| t.drm_restricted).count();
+            let filter_label = if locked > 0 && !self.show_drm_tracks {
+                format!("Lọc · ẩn {locked}")
+            } else {
+                "Lọc".to_string()
             };
             let btn = ui.add_sized(
                 egui::vec2(filter_w, 48.0),
-                egui::Button::new(RichText::new(label).font(theme::font_m(12.5)))
+                egui::Button::new(RichText::new(filter_label).font(theme::font_m(12.5)))
                     .fill(theme::SURFACE_2)
                     .stroke(Stroke::new(1.0, theme::LINE)),
             );
