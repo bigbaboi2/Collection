@@ -58,8 +58,8 @@
 
 ## 3. Kiểm chứng & Build mới nhất
 
-- **Thư mục source:** `source/` (`DuckTune` v0.2.0, Rust edition 2024).
-- **Binary phát hành:** `DuckTune.exe` ở thư mục gốc (đồng bộ từ `source/target/release/ducktune.exe`).
+- **Source:** thư mục gốc của repository (`DuckTune` v0.2.0, Rust edition 2024).
+- **Binary phát hành:** `DuckTune.exe` (tệp nhị phân không được commit trong repository này).
 - **Kiểm thử tự động (`cargo test`):** **64 passed, 0 failed, 1 ignored** (`0.89s`; test `#[ignore]` là live YouTube recovery).
 - **Đo kiểm CPU & RAM thực tế trên Windows (12 logical processors):**
   - **Trước khi tối ưu (ẩn xuống khay):** `8.2% – 8.53%` CPU (Main Thread busy-wait 100% 1 luồng), `143.7 MB` RAM.

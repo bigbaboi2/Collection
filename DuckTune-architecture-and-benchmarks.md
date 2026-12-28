@@ -1,6 +1,6 @@
 # DuckTune — nguyên lý hoạt động và kiểm thử hiệu năng
 
-> Tài liệu mô tả kiến trúc hiện tại và các phép đo đã có. So sánh với Chrome hoặc Spotify chỉ được thêm khi có phép đo độc lập, cùng điều kiện và ghi rõ cách thử; hiện chưa có dữ liệu đó.
+> Mô tả kiến trúc hiện tại và số liệu DuckTune tốt nhất đã ghi nhận. Chưa có benchmark đối chứng độc lập với Chrome hoặc Spotify.
 
 ## Tổng quan
 
@@ -40,6 +40,7 @@ Người dùng / phím media / system tray
 - Tìm kiếm nhạc và stream vẫn cần Internet; local-first không có nghĩa là nghe offline hoàn toàn.
 - `yt-dlp` và `Deno` được cài/cập nhật trong thư mục dữ liệu ứng dụng khi cần.
 - Spotify là phần legacy trong mã nguồn, không được mô tả ở đây như một nguồn chính thức hiện hành.
+- Xem [`src/main.rs`](src/main.rs) để biết khởi tạo ứng dụng; [`src/ui/mod.rs`](src/ui/mod.rs) cho UI/tray; [`src/engine.rs`](src/engine.rs) cho playback; [`src/stream.rs`](src/stream.rs) cho HTTP streaming; [`src/provider.rs`](src/provider.rs) và các adapter nguồn như [`src/audius.rs`](src/audius.rs), [`src/websearch.rs`](src/websearch.rs), [`src/jamendo.rs`](src/jamendo.rs), [`src/archive.rs`](src/archive.rs); [`src/store.rs`](src/store.rs) cho dữ liệu cục bộ.
 
 ## Các trạng thái cửa sổ
 
@@ -48,17 +49,16 @@ Người dùng / phím media / system tray
 - **Ẩn xuống system tray:** nếu bật “đóng xuống khay”, đóng cửa sổ sẽ ẩn cửa sổ thay vì thoát ứng dụng. Phần UI bỏ qua layout, animation và xử lý ảnh; engine vẫn giữ playback, còn lệnh phát/tạm dừng/next từ tray vẫn được xử lý.
 - **Khởi động minimized/ẩn:** có thể cấu hình khởi động ẩn; engine và UI được khởi tạo theo trạng thái này.
 
-## Số đo đã có — không phải so sánh độc lập
+## Số liệu DuckTune tốt nhất hiện được ghi nhận
 
-Theo ghi chú kiểm thử hiện có trong `DuckTune-handoff.md`, trên máy Windows có 12 logical processors:
+Theo ghi chú kiểm thử trong [`DuckTune-handoff.md`](DuckTune-handoff.md), trên máy Windows có 12 logical processors:
 
-| Tình huống được ghi nhận | CPU | RAM |
+| Tình huống | CPU | RAM |
 |---|---:|---:|
-| Ẩn xuống tray sau tối ưu | 0–0.07% | 106.7–111.1 MB |
-| Giao diện Trang chủ đang mở | 0.52% | 138.8 MB |
-| Ẩn xuống tray trước tối ưu | 8.2–8.53% | 143.7 MB |
+| Ẩn xuống system tray (`Visible=False`) | 0–0.07% | 106.7–111.1 MB |
+| Giao diện Trang chủ đang mở (`Visible=True`) | 0.52% | 138.8 MB |
 
-Đây là các con số được ghi lại cho DuckTune; tài liệu hiện không kèm quy trình đo đầy đủ (phiên bản build, thời gian lấy mẫu, trạng thái đang phát/idle, thiết bị và công cụ đo). Vì vậy không nên xem chúng là benchmark có thể tái lập hoặc so sánh trực tiếp với Chrome hay Spotify.
+Đây là số liệu DuckTune được ghi nhận, không phải kết quả benchmark độc lập. Ghi chú hiện có chưa nêu đủ phiên bản build, thời gian lấy mẫu, trạng thái đang phát/idle, công cụ đo và các điều kiện khác để tái lập chính xác.
 
 ## So sánh với Chrome / Spotify
 

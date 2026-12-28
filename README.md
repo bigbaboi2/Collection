@@ -19,6 +19,44 @@ Có thể tìm bằng tên bài hát hoặc dán liên kết YouTube/SoundCloud.
 
 Audius có thể dùng mà không cần đăng nhập. Tìm kiếm và phát cơ bản trên YouTube/SoundCloud cũng không cần đăng nhập; muốn xem thư viện cá nhân thì cần cấu hình thông tin ứng dụng tương ứng trong **Cài đặt**.
 
+## Cấu trúc và nguyên lý hoạt động
+
+UI nhận thao tác từ người dùng, phím media hoặc system tray rồi gửi lệnh tới playback engine chạy trên thread riêng. Engine quản lý hàng đợi, lấy thông tin bài từ provider, mở stream và giải mã audio ra thiết bị. Tìm kiếm, tải ảnh và lyrics chạy nền để không chặn thao tác phát.
+
+```text
+Người dùng / phím media / system tray
+                 │ lệnh
+                 ▼
+          UI (egui) ─────► Playback Engine
+                              ├─ Queue và trạng thái
+                              ├─ Provider / resolve URL
+                              ├─ HTTP stream → decoder
+                              └─ Thiết bị âm thanh
+
+Settings / Library / cache ── lưu cục bộ trên máy
+```
+
+Các file chính:
+
+- [`src/main.rs`](src/main.rs) — khởi động app.
+- [`src/ui/mod.rs`](src/ui/mod.rs) và [`src/ui/pages.rs`](src/ui/pages.rs) — giao diện và các trang.
+- [`src/engine.rs`](src/engine.rs), [`src/queue.rs`](src/queue.rs) — playback engine và hàng đợi.
+- [`src/stream.rs`](src/stream.rs), [`src/audio.rs`](src/audio.rs) — streaming và thiết bị audio.
+- [`src/provider.rs`](src/provider.rs), [`src/audius.rs`](src/audius.rs), [`src/websearch.rs`](src/websearch.rs), [`src/jamendo.rs`](src/jamendo.rs), [`src/archive.rs`](src/archive.rs) — định nghĩa provider và tích hợp nguồn.
+- [`src/store.rs`](src/store.rs) — cài đặt, thư viện và dữ liệu lưu cục bộ.
+- [`src/recommend.rs`](src/recommend.rs), [`src/lyrics.rs`](src/lyrics.rs) — đề xuất và lời bài hát.
+
+## Hiệu năng đã ghi nhận
+
+Trên máy Windows có 12 logical processors, số liệu tốt nhất hiện được ghi nhận:
+
+| Tình huống | CPU | RAM |
+|---|---:|---:|
+| Ẩn xuống system tray | 0–0.07% | 106.7–111.1 MB |
+| Trang chủ đang mở | 0.52% | 138.8 MB |
+
+Đây là số liệu của DuckTune, chưa phải benchmark đối chứng độc lập. Chưa có dữ liệu so sánh công bằng với Chrome hoặc Spotify. Xem [chi tiết kiến trúc và phương pháp benchmark](DuckTune-architecture-and-benchmarks.md) và [ghi chú build/kiểm thử](DuckTune-handoff.md).
+
 ## Tự build
 
 Cài Rust rồi chạy:
