@@ -395,6 +395,19 @@ impl App {
         self.search_ex(false);
     }
 
+    /// The "show hidden" switch changed: drop the query cache and search again
+    /// so hidden tracks can appear (multi-source search keeps ascending seq).
+    pub fn research_with_hidden(&mut self) {
+        self.search_cache.clear();
+        self.search_statuses.clear();
+        self.results.clear();
+        if self.query.trim().is_empty() {
+            return;
+        }
+        self.search_seq += 1;
+        self.search_ex(false);
+    }
+
     pub fn search_tab_switch(&mut self) {
         self.search_ex(true);
     }

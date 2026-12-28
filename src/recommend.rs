@@ -83,6 +83,51 @@ pub fn interleave(lists: Vec<Vec<Track>>) -> Vec<Track> {
 
 /// One platform, or all of them mixed into a single list (`scope = None`).
 pub fn search(scope: Option<Source>, q: &str, st: &Settings) -> Result<Vec<Track>> {
+    search_filtered(scope, q, st, None)
+}
+
+/// Every platform or one of them, keeping tracks that would normally be hidden
+/// per `hidden` (blocked / DRM-restricted items). `None` hides nothing.
+pub fn search_filtered(
+    scope: Option<Source>,
+    q: &str,
+    st: &Settings,
+    hidden: Option<HiddenFilter>,
+) -> Result<Vec<Track>> {
+    let mut out = search_all_sources(scope, q, st)?;
+    if let Some(hidden) = hidden {
+        out.retain(|t| hidden.keep(t));
+    }
+    Ok(out)
+}
+
+/// Which tracks a search result list should leave out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenFilter {
+    pub show_drm: bool,
+    pub show_archive_restricted: bool,
+}
+
+impl HiddenFilter {
+    /// Show everything: used when the user turns the "hidden" switch on.
+    pub const ALL: HiddenFilter = HiddenFilter {
+        show_drm: true,
+        show_archive_restricted: true,
+    };
+
+    pub fn keep(&self, t: &Track) -> bool {
+        if !t.drm_restricted {
+            return true;
+        }
+        if t.source == Source::Archive {
+            self.show_archive_restricted
+        } else {
+            self.show_drm
+        }
+    }
+}
+
+fn search_all_sources(scope: Option<Source>, q: &str, st: &Settings) -> Result<Vec<Track>> {
     if let Some(s) = scope {
         return search_one(s, q, st);
     }

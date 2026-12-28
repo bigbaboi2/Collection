@@ -624,6 +624,7 @@ impl App {
         // big search field + filter button on the right
         let id = ui.make_persistent_id("page_search");
         let mut enter = false;
+        let mut show_hidden_changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let filter_w = 112.0;
@@ -679,6 +680,7 @@ impl App {
                 };
                 if ui.checkbox(&mut self.show_drm_tracks, drm_lbl).changed() {
                     ui.close();
+                    show_hidden_changed = true;
                 }
                 if arch_restricted > 0 {
                     ui.add(
@@ -695,6 +697,9 @@ impl App {
             });
         });
         self.search_focus = false;
+        if show_hidden_changed {
+            self.research_with_hidden();
+        }
         if enter && !self.query.trim().is_empty() {
             self.search();
         }

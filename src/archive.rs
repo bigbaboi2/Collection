@@ -2,7 +2,7 @@
 //! Commons audio items via Advanced Search + Metadata API.
 use crate::model::{Source, Track};
 use crate::net;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use serde_json::Value;
 
 fn enc(v: &str) -> String {
