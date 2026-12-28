@@ -9,6 +9,23 @@ fn enc(v: &str) -> String {
     url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
 }
 
+/// Percent-encode one path segment. `byte_serialize` is form encoding and turns
+/// spaces into `+`, which is a literal plus inside a URL path — Archive then
+/// finds no such file.
+fn enc_path(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for b in v.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'$'
+            | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b':' | b'@' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Archive reports a file as `private` with `true` or the string "true";
 /// an empty or missing flag means the file is served publicly.
 fn is_private(f: &Value) -> bool {
@@ -162,12 +179,16 @@ pub fn pick_audio_file(v: &Value, identifier: &str) -> Option<(String, u64)> {
         if replace {
             let encoded_name: String = name
                 .split('/')
-                .map(enc)
+                .map(enc_path)
                 .collect::<Vec<_>>()
                 .join("/");
             best = Some((
                 prio,
-                format!("https://archive.org/download/{}/{}", enc(identifier), encoded_name),
+                format!(
+                    "https://archive.org/download/{}/{}",
+                    enc_path(identifier),
+                    encoded_name
+                ),
                 dur_ms,
             ));
         }

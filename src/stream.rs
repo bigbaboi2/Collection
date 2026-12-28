@@ -1282,4 +1282,60 @@ mod tests {
         drop(s);
         assert!(!part_path.exists());
     }
+
+    #[test]
+    fn live_archive_encoded_resolve_streams() {
+        if std::env::var("DUCKTUNE_LIVE_TESTS").is_err() {
+            return;
+        }
+        let (url, _) = crate::archive::resolve_stream(
+            "ngay-mot-nguoi-di-xa-gi-gi-huong-giang-koo-nhac-ballad-viet-buon-tam-trang-nhat-_202108",
+        )
+        .expect("resolve");
+        eprintln!("RESOLVED={url}");
+        assert!(!url.contains('+'), "form-encoded plus leaked into path: {url}");
+        let s = HttpStream::open(url, vec![], Arc::default()).expect("stream resolved url");
+        eprintln!("ENCODED STREAM OK len={}", s.len);
+        assert!(s.len > 0);
+    }
+
+    #[test]
+    fn archive_path_encoding_keeps_spaces_percent20() {
+        let v = serde_json::json!({ "files": [{
+            "name": "My Song (Live) + More.mp3",
+            "format": "VBR MP3",
+            "length": "10.5"
+        }]});
+        let (url, dur) = crate::archive::pick_audio_file(&v, "item-1").unwrap();
+        assert!(url.contains("My%20Song"), "{url}");
+        assert!(!url.contains("My+Song"), "form plus leaked into path: {url}");
+        assert_eq!(dur, 10_500);
+    }
+
+    #[test]
+    fn live_archive_long_unicode_name_streams() {
+        if std::env::var("DUCKTUNE_LIVE_TESTS").is_err() {
+            return;
+        }
+        let url = "https://archive.org/download/ngay-mot-nguoi-di-xa-gi-gi-huong-giang-koo-nhac-ballad-viet-buon-tam-trang-nhat-_202108/Ng%C3%A0y%20M%E1%BB%99t%20Ng%C6%B0%E1%BB%9Di%20%C4%90i%20Xa%20-%20GiGi%20H%C6%B0%C6%A1ng%20Giang%2C%20Koo%20-%20Nh%E1%BA%A1c%20Ballad%20Vi%E1%BB%87t%20Bu%E1%BB%93n%20T%C3%A2m%20Tr%E1%BA%A1ng%20Nh%E1%BA%A5t%202021%20(Vol.%2010)%20-%20V.A%20-%20Playlist%20NhacCuaTui.mp3";
+        match HttpStream::open(url.to_string(), vec![], Arc::default()) {
+            Ok(s) => {
+                eprintln!("LIVE OK len={} ct={}", s.len, s.content_type);
+                assert!(s.len > 0);
+            }
+            Err(e) => panic!("LIVE stream failed: {e:#}"),
+        }
+    }
+
+    #[test]
+    fn live_archive_probe_reports_playable() {
+        if std::env::var("DUCKTUNE_LIVE_TESTS").is_err() {
+            return;
+        }
+        let ok = crate::archive::item_has_playable_audio(
+            "ngay-mot-nguoi-di-xa-gi-gi-huong-giang-koo-nhac-ballad-viet-buon-tam-trang-nhat-_202108",
+        );
+        eprintln!("LIVE probe = {ok:?}");
+        assert_eq!(ok.unwrap_or(false), true);
+    }
 }
