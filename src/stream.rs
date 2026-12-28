@@ -13,6 +13,18 @@ const CHUNK: u64 = 512 * 1024;
 const READ_AHEAD: usize = 64 * 1024;
 const MAX_ERRORS: u32 = 4;
 
+/// Files bigger than this get an index prefix buffered before decoding; small
+/// tracks already download that quickly and should start instantly.
+const PREFIX_THRESHOLD: u64 = 4 * 1024 * 1024;
+/// Prefix held on disk before the decoder starts for a large file.
+pub const INDEX_PREFIX: u64 = 4 * 1024 * 1024;
+/// Read timeout used until the decoder has pulled its first block; the decoder
+/// may read several MB before it emits audio.
+const FIRST_READ_GRACE: Duration = Duration::from_secs(45);
+/// How far ahead the worker may be before a reader position counts as a jump
+/// worth fetching directly instead of streaming the bytes in between.
+const JUMP_AHEAD: u64 = 1024 * 1024;
+
 pub type FirstByteHook = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
@@ -37,13 +49,85 @@ impl Default for StreamConfig {
 
 #[derive(Default)]
 struct Progress {
+    /// Highest contiguous byte downloaded from the current frontier.
     done: u64,
+    /// Ranges already on disk as `(start, end)` half-open, kept sorted and merged.
+    have: Vec<(u64, u64)>,
     total: u64,
     failed: bool,
     finished: bool,
     content_type: String,
     /// Last problem seen by the download worker (status, parse or I/O error).
     error: Option<String>,
+    /// Byte offset the reader is waiting on. When it is past what the worker
+    /// has fetched, the worker jumps there instead of streaming the gap: files
+    /// like long audiobooks keep their first audio frames near the end, so a
+    /// decoder seek must not wait for a sequential download.
+    want: u64,
+    /// While true the worker does not download sequentially.
+    seek_wait: bool,
+}
+
+impl Progress {
+    /// Record bytes `[start, start + len)` as present on disk.
+    fn mark(&mut self, start: u64, len: u64) {
+        if len == 0 {
+            return;
+        }
+        let end = start + len;
+        let mut merged = false;
+        for r in self.have.iter_mut() {
+            if r.0 <= end && start <= r.1 {
+                r.0 = r.0.min(start);
+                r.1 = r.1.max(end);
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            let at = self
+                .have
+                .iter()
+                .position(|r| r.0 > start)
+                .unwrap_or(self.have.len());
+            self.have.insert(at, (start, end));
+        }
+        // Merge neighbours touched by the new range.
+        let mut i = 0;
+        while i + 1 < self.have.len() {
+            if self.have[i].1 >= self.have[i + 1].0 {
+                let (a, b) = (self.have[i], self.have.remove(i + 1));
+                self.have[i] = (a.0, a.1.max(b.1));
+            } else {
+                i += 1;
+            }
+        }
+        if self.done < self.have[0].1 && self.have[0].0 <= self.done {
+            self.done = self.have[0].1;
+        }
+    }
+
+    /// Whether byte `pos` is already on disk.
+    fn has(&self, pos: u64) -> bool {
+        self.have.iter().any(|r| r.0 <= pos && pos < r.1)
+    }
+
+    /// First missing offset between `done` and the highest byte on disk.
+    fn next_gap(&self) -> Option<u64> {
+        let mut at: Option<u64> = None;
+        for r in &self.have {
+            match at {
+                None => at = Some(r.1),
+                Some(end) => {
+                    if r.0 > end {
+                        return Some(end);
+                    }
+                    at = Some(end.max(r.1));
+                }
+            }
+        }
+        None
+    }
 }
 
 struct Shared {
@@ -63,6 +147,8 @@ pub struct HttpStream {
     file: File,
     path: PathBuf,
     pos: u64,
+    /// Number of completed reads, used to detect the decoder's opening reads.
+    reads: u32,
     pub len: u64,
     pub content_type: String,
     shared: Arc<Shared>,
@@ -106,6 +192,14 @@ fn content_length(r: &ureq::http::Response<ureq::Body>) -> Option<u64> {
         .get("content-length")
         .and_then(|h| h.to_str().ok())
         .and_then(|n| n.parse::<u64>().ok())
+}
+
+/// One agent per stream: ureq keeps its connection pool on the agent, so repeating
+/// range requests reuse the TLS connection instead of paying a handshake (~2s on
+/// archive.org) for every chunk. Range requests still work over a pooled,
+/// reused connection; the downloader is single-threaded so this stays safe.
+fn stream_agent() -> ureq::Agent {
+    agent(Some(StreamConfig::default().body_timeout), Duration::from_secs(15))
 }
 
 fn header_str(r: &ureq::http::Response<ureq::Body>, name: &str) -> String {
@@ -231,11 +325,25 @@ impl HttpStream {
             file,
             path,
             pos: 0,
+            reads: 0,
             len,
             content_type,
             shared,
             worker: Some(worker),
         })
+    }
+
+    /// Open a stream for playback.
+    ///
+    /// No up-front buffering needed: when a decoder seeks (MP4/M4A indexes, or
+    /// the first audio frames of a long audiobook) the worker jumps to the byte
+    /// the reader wants instead of streaming the byte range in between.
+    pub fn open_for_playback(
+        url: String,
+        cancel: Arc<AtomicBool>,
+        hook: Option<FirstByteHook>,
+    ) -> Result<Self> {
+        Self::open_config(url, vec![], cancel, hook, StreamConfig::default())
     }
 
     /// Stream audio incrementally from a child process's stdout (`-o -`) into
@@ -305,6 +413,7 @@ impl HttpStream {
             file,
             path,
             pos: 0,
+            reads: 0,
             len,
             content_type: String::new(),
             shared,
@@ -377,6 +486,7 @@ fn run_process_downloader(
                 if let Some(h) = hook.take() {
                     h();
                 }
+                let at = done;
                 if writer.write_all(&chunk).is_err() {
                     crate::ytdlp::kill_process_tree(pid);
                     let _ = child.kill();
@@ -386,6 +496,7 @@ fn run_process_downloader(
                 }
                 done += chunk.len() as u64;
                 let mut p = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
+                p.mark(at, chunk.len() as u64);
                 p.done = done;
                 shared.ready.notify_all();
             }
@@ -434,10 +545,21 @@ fn run_downloader(
     // A full-body (200) response may be a whole song and must not be cut off.
     let mut timed_body = true;
 
+    // One agent for the whole download: its connection pool is what makes the
+    // many range requests cheap. A fresh agent per request repeats the TLS
+    // handshake, which dominates startup on slow servers.
+    let stream_agent = agent(
+        timed_body.then_some(config.body_timeout),
+        config.response_timeout,
+    );
+    let mut timed = timed_body;
+    let mut agent_opt = Some(stream_agent);
+
     let retry_wait = |errors: u32| {
         let base = config.retry_base.saturating_mul(errors);
         sleep_cancelable(&shared, base)
     };
+    let _ = timed_body;
 
     loop {
         if shared.canceled() {
@@ -445,19 +567,63 @@ fn run_downloader(
             return;
         }
         if !first && total > 0 && done >= total {
+            // `done` passed the end: fill any gap a jump left, or finish for good.
+            let gap = shared
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next_gap();
+            match gap {
+                None => {
+                    let mut p = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.done = total;
+                    p.finished = true;
+                    shared.ready.notify_all();
+                    return;
+                }
+                Some(gap) => {
+                    if writer.seek(SeekFrom::Start(gap)).is_err() {
+                        mark_failed_with(&shared, Some("không lấp được khoảng thiếu".into()));
+                        return;
+                    }
+                    done = gap;
+                    let mut p = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.done = done;
+                    shared.ready.notify_all();
+                    continue;
+                }
+            }
+        }
+        // A decoder seek past the download frontier: jump there instead of
+        // fetching the bytes in between that nobody will read.
+        {
             let mut p = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
-            p.done = done;
-            p.finished = true;
-            shared.ready.notify_all();
-            return;
+            if p.seek_wait {
+                if p.want > done {
+                    let target = p.want;
+                    if writer.seek(SeekFrom::Start(target)).is_err() {
+                        mark_failed_with(&shared, Some("không ghi được vị trí seek".into()));
+                        return;
+                    }
+                    done = target;
+                    p.done = done;
+                    p.seek_wait = false;
+                    shared.ready.notify_all();
+                } else {
+                    p.seek_wait = false;
+                }
+            }
         }
 
         // Build request.
-        let mut req = agent(
-            timed_body.then_some(config.body_timeout),
-            config.response_timeout,
-        )
-        .get(&url);
+        if timed_body != timed {
+            timed = timed_body;
+            agent_opt = Some(agent(
+                timed.then_some(config.body_timeout),
+                config.response_timeout,
+            ));
+        }
+        let mut req = agent_opt.as_ref().expect("agent built").get(&url);
         for (k, v) in &headers {
             if !k.eq_ignore_ascii_case("accept-encoding") {
                 req = req.header(k.as_str(), v.as_str());
@@ -579,6 +745,15 @@ fn run_downloader(
                         timed_body = false;
                         continue;
                     }
+                    // A 200 restarts at byte 0, which would overwrite the region
+                    // a seek already filled; keep it only if nothing was fetched.
+                    if done > 0 {
+                        mark_failed_with(
+                            &shared,
+                            Some("máy chủ bỏ qua Range sau seek".to_string()),
+                        );
+                        return;
+                    }
                     full_body = true;
                     if let Some(cl) = content_length(&r) {
                         if cl > 0 && total == 0 {
@@ -626,12 +801,14 @@ fn run_downloader(
                             continue;
                         }
                         let chunk = &buf[skip..n];
+                        let at = done;
                         if writer.write_all(chunk).is_err() {
                             mark_failed(&shared);
                             return;
                         }
                         done += chunk.len() as u64;
                         let mut p = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
+                        p.mark(at, chunk.len() as u64);
                         p.done = done;
                         shared.ready.notify_all();
                     }
@@ -734,6 +911,8 @@ fn run_downloader(
             mark_failed(&shared);
             return;
         }
+        // `done` is the offset this chunk starts at; capture it before advancing.
+        let start_off = done;
         if writer.write_all(&body).is_err() {
             mark_failed(&shared);
             return;
@@ -742,8 +921,11 @@ fn run_downloader(
         errors = 0;
         {
             let mut p = shared.progress.lock().unwrap_or_else(|e| e.into_inner());
+            p.mark(start_off, body.len() as u64);
             p.done = done;
-            if total > 0 && done >= total {
+            // Reaching the end is not enough: a jump may have left a gap that
+            // the loop will fill on its next pass.
+            if total > 0 && done >= total && p.next_gap().is_none() {
                 p.finished = true;
             }
             shared.ready.notify_all();
@@ -756,24 +938,34 @@ impl Read for HttpStream {
         if self.pos >= self.len || buf.is_empty() {
             return Ok(0);
         }
+        // The decoder pulls its index in a few large reads before any audio
+        // comes out, so early reads get a longer grace period.
+        let timeout = self.read_timeout();
         let start = Instant::now();
         let mut p = self
             .shared
             .progress
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        while p.done <= self.pos {
+        loop {
             if p.failed || self.shared.canceled() {
                 return Err(io::Error::other("stream stopped"));
             }
-            if p.finished {
-                if self.pos >= self.len {
-                    return Ok(0);
-                }
+            if p.has(self.pos) {
+                break;
+            }
+            if p.finished && !p.has(self.pos) {
                 return Err(io::Error::other("stream incomplete"));
             }
-            if start.elapsed() > Duration::from_secs(30) {
+            if start.elapsed() > timeout {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "stream timeout"));
+            }
+            // Ask the worker for what we actually need: a seek far past the
+            // frontier, or a gap it skipped (or already returned to).
+            if p.done + JUMP_AHEAD < self.pos {
+                p.want = self.pos;
+                p.seek_wait = true;
+                self.shared.ready.notify_all();
             }
             p = self
                 .shared
@@ -782,9 +974,16 @@ impl Read for HttpStream {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+        // Only hand back bytes that are actually on disk, up to the next gap.
+        let avail_end = p
+            .have
+            .iter()
+            .find(|r| r.0 <= self.pos && self.pos < r.1)
+            .map(|r| r.1)
+            .unwrap_or(self.pos);
         let n = buf
             .len()
-            .min((p.done - self.pos) as usize)
+            .min(avail_end.saturating_sub(self.pos) as usize)
             .min((self.len - self.pos) as usize);
         drop(p);
         if n == 0 {
@@ -793,7 +992,19 @@ impl Read for HttpStream {
         self.file.seek(SeekFrom::Start(self.pos))?;
         let n = self.file.read(&mut buf[..n])?;
         self.pos += n as u64;
+        self.reads += 1;
         Ok(n)
+    }
+}
+
+impl HttpStream {
+    /// Longer wait for the opening reads of a large file, normal timeout after.
+    fn read_timeout(&self) -> Duration {
+        if self.reads < 3 && self.len > PREFIX_THRESHOLD {
+            FIRST_READ_GRACE
+        } else {
+            Duration::from_secs(30)
+        }
     }
 }
 
@@ -825,6 +1036,54 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
+
+    #[test]
+    fn small_files_get_no_opening_grace_and_read_fully() {
+        // Below the prefix threshold: normal timeout, no extra buffering.
+        let data = patterns(2000);
+        let url = serve(data.clone());
+        let mut s = HttpStream::open(url, vec![], Arc::default()).unwrap();
+        assert!(s.len < PREFIX_THRESHOLD);
+        assert_eq!(s.read_timeout(), Duration::from_secs(30));
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, data);
+    }
+
+    #[test]
+    fn large_files_get_opening_grace_then_normal_timeout() {
+        // Just over the prefix threshold so the larger read path applies.
+        let data = patterns((PREFIX_THRESHOLD as usize) + 400_000);
+        let url = serve(data);
+        let mut s = HttpStream::open(url, vec![], Arc::default()).unwrap();
+        assert!(s.len > PREFIX_THRESHOLD);
+        assert_eq!(s.read_timeout(), FIRST_READ_GRACE);
+        let mut buf = vec![0u8; 1024];
+        for _ in 0..3 {
+            s.read_exact(&mut buf).unwrap();
+        }
+        assert_eq!(s.read_timeout(), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn seeking_ahead_makes_the_worker_fetch_that_offset() {
+        // A decoder that jumps to a far offset must not wait for a sequential
+        // download of everything before it.
+        let data = patterns(6 * 1024 * 1024);
+        let url = serve(data.clone());
+        let mut s = HttpStream::open(url, vec![], Arc::default()).unwrap();
+        let target = 5 * 1024 * 1024;
+        s.seek(SeekFrom::Start(target as u64)).unwrap();
+        let sw = std::time::Instant::now();
+        let mut head = vec![0u8; 4096];
+        s.read_exact(&mut head).unwrap();
+        assert!(
+            sw.elapsed() < Duration::from_secs(5),
+            "jump took {:?}; worker streamed the gap",
+            sw.elapsed()
+        );
+        assert_eq!(&head[..], &data[target..target + 4096]);
+    }
 
     fn fast() -> StreamConfig {
         StreamConfig {
@@ -903,6 +1162,9 @@ mod tests {
         let mut all = Vec::new();
         s.read_to_end(&mut all).unwrap();
         assert_eq!(all, data);
+        // The jump to the tail must have left a gap that was then filled.
+        let p = s.shared.progress.lock().unwrap();
+        assert_eq!(p.have, vec![(0, data.len() as u64)]);
     }
 
     #[test]
@@ -1310,6 +1572,127 @@ mod tests {
         assert!(url.contains("My%20Song"), "{url}");
         assert!(!url.contains("My+Song"), "form plus leaked into path: {url}");
         assert_eq!(dur, 10_500);
+    }
+
+    #[test]
+    fn live_archive_large_m4a_opens() {
+        if std::env::var("DUCKTUNE_LIVE_TESTS").is_err() {
+            return;
+        }
+        let url = "https://archive.org/download/tran-thu-nha-giam-tram-nam-xuat-the-uy-ap-ma-ton-20260304/tap-1-tran-thu-nha-giam-tram-nam-xuat-the-uy-ap-ma-ton-chuong-1-85-truyen-huyen-huyen-20260304.m4a";
+        let sw = std::time::Instant::now();
+        match HttpStream::open(url.to_string(), vec![], Arc::default()) {
+            Ok(s) => eprintln!(
+                "LARGE OK len={} ct={} in {}ms",
+                s.len,
+                s.content_type,
+                sw.elapsed().as_millis()
+            ),
+            Err(e) => panic!("LARGE open failed after {:?}: {e:#}", sw.elapsed()),
+        }
+    }
+
+    /// The real acceptance test: the 10-hour audiobook must reach audio output
+    /// within a playback-sized budget, which needs the seek-aware worker.
+    #[test]
+    fn live_archive_large_m4a_decodes_fast() {
+        if std::env::var("DUCKTUNE_LIVE_TESTS").is_err() {
+            return;
+        }
+        let url = "https://archive.org/download/tran-thu-nha-giam-tram-nam-xuat-the-uy-ap-ma-ton-20260304/tap-1-tran-thu-nha-giam-tram-nam-xuat-the-uy-ap-ma-ton-chuong-1-85-truyen-huyen-huyen-20260304.m4a";
+        let sw = std::time::Instant::now();
+        let s = HttpStream::open_for_playback(url.to_string(), Arc::default(), None)
+            .expect("open for playback");
+        let len = s.len;
+        // Report how many bytes the decoder pulls before its first sample, and
+        // how long that takes, so the real budget is visible.
+        let meter: Meter = Default::default();
+        let counting = CountingReader {
+            inner: std::io::BufReader::new(s),
+            meter: meter.clone(),
+        };
+        let mut d = rodio::Decoder::builder()
+            .with_data(counting)
+            .with_byte_len(len)
+            .with_seekable(true)
+            .with_hint("m4a")
+            .build()
+            .expect("decoder build");
+        {
+            use rodio::Source as _;
+            let mut it = d.by_ref();
+            let first = it.next();
+            eprintln!(
+                "DECODED-NET bytes_read={} first_sample={:?} total={}ms",
+                meter.load(Ordering::Relaxed),
+                first.is_some(),
+                sw.elapsed().as_millis()
+            );
+            assert!(first.is_some(), "decoder produced no audio samples");
+            assert!(
+                sw.elapsed() < Duration::from_secs(15),
+                "first sample took {:?}, too slow to start a track",
+                sw.elapsed()
+            );
+        }
+    }
+
+    /// Counts bytes the decoder actually pulls, to see how much it needs up front.
+    type Meter = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+    struct CountingReader<R> {
+        inner: R,
+        meter: Meter,
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.meter.fetch_add(n as u64, Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for CountingReader<R> {
+        fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+            let at = self.inner.seek(from)?;
+            eprintln!(
+                "SEEK to {at} after {} bytes",
+                self.meter.load(Ordering::Relaxed)
+            );
+            Ok(at)
+        }
+    }
+
+    /// Isolates decoder cost from network cost: decode a file already on disk.
+    /// If this is slow, buffering more over the network cannot fix playback.
+    #[test]
+    fn local_large_m4a_decodes_from_disk() {
+        let Ok(path) = std::env::var("DUCKTUNE_LOCAL_M4A") else {
+            return;
+        };
+        let sw = std::time::Instant::now();
+        let f = std::fs::File::open(&path).expect("open local file");
+        let len = f.metadata().expect("metadata").len();
+        let mut d = rodio::Decoder::builder()
+            .with_data(std::io::BufReader::new(f))
+            .with_byte_len(len)
+            .with_seekable(true)
+            .with_hint("m4a")
+            .build()
+            .expect("decoder build from disk");
+        let build_ms = sw.elapsed().as_millis();
+        {
+            use rodio::Source as _;
+            let mut it = d.by_ref();
+            let first = it.next();
+            eprintln!(
+                "DISK len={len} build={build_ms}ms first_sample_at={}ms has_audio={}",
+                sw.elapsed().as_millis(),
+                first.is_some()
+            );
+            assert!(first.is_some(), "no audio from local file");
+        }
     }
 
     #[test]

@@ -711,7 +711,7 @@ fn open_non_spotify(
             st.diag.resolve_ms = load_started.elapsed().as_millis() as u64;
         }
         let hook = first_byte_hook(cancel.clone(), load_started, shared.clone());
-        let s = HttpStream::open_with_hook(url.clone(), vec![], cancel.clone(), Some(hook))
+        let s = HttpStream::open_for_playback(url.clone(), cancel.clone(), Some(hook))
             .map_err(|e| match archive::stream_status(&e) {
                 Some(status @ (401 | 403 | 404 | 429)) => {
                     anyhow!("{}", archive::explain_stream_error(status))
