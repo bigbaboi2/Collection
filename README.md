@@ -21,19 +21,17 @@ Audius có thể dùng mà không cần đăng nhập. Tìm kiếm và phát cơ
 
 ## Cấu trúc và nguyên lý hoạt động
 
-UI nhận thao tác từ người dùng, phím media hoặc system tray rồi gửi lệnh tới playback engine chạy trên thread riêng. Engine quản lý hàng đợi, lấy thông tin bài từ provider, mở stream và giải mã audio ra thiết bị. Tìm kiếm, tải ảnh và lyrics chạy nền để không chặn thao tác phát.
-
 ```text
-Người dùng / phím media / system tray
-                 │ lệnh
-                 ▼
-          UI (egui) ─────► Playback Engine
-                              ├─ Queue và trạng thái
-                              ├─ Provider / resolve URL
-                              ├─ HTTP stream → decoder
-                              └─ Thiết bị âm thanh
+Tìm nhạc ──► Chọn bài ──► Nguồn nhạc ──► Stream ──► Phát ra loa
+    │                         │             │           ▲
+    └── YouTube · SoundCloud · Audius       └─ Decoder ──┘
+                              │
+                       yt-dlp khi cần
 
-Settings / Library / cache ── lưu cục bộ trên máy
+       UI  ◄──── điều khiển / trạng thái ────► Engine
+        │                                      │
+        └── Library · Favorites · History ─────┘
+                    lưu trên máy
 ```
 
 Các file chính:
